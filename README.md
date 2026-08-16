@@ -1,4 +1,4 @@
-# 10#include <Arduino.h>
+#include <Arduino.h>
 #include <SPI.h>
 #include <RadioLib.h>
 #include <HardwareTimer.h>
@@ -11,7 +11,6 @@ void onDio1Interrupt(void);
 void rxPwmISR(void);
 void handleVoiceTransmit(void);
 void processIncomingPacketFromISR(void); 
-void printDiagnostics(void);
 void initHardwareAdcTimerDriven(void);
 void processAdcBlock(uint16_t* sourcePtr);
 
@@ -35,7 +34,7 @@ volatile bool dmaReady = false;
 volatile uint32_t dmaIrqCount = 0;
 
 // ============================================
-// DMA СЧЁТЧИКИ ВМЕСТО BOOL
+// DMA СЧЁТЧИКИ
 // ============================================
 volatile uint32_t dmaHalfPending = 0;
 volatile uint32_t dmaFullPending = 0;
@@ -76,9 +75,10 @@ volatile uint32_t txPacketLost = 0;
 volatile uint32_t rxUnderrunCnt = 0;
 volatile uint32_t rxOverrunCnt = 0;
 
-// ==================== RX БУФЕР ====================
+// ============================================
+// RX БУФЕР (БЕЗ ПОРОГА ЗАПУСКА!)
+// ============================================
 #define RX_RING_SIZE 2560
-#define RX_START_THRESHOLD 640
 
 int16_t rxRingBuffer[RX_RING_SIZE];
 volatile int rxWriteIdx = 0;
@@ -86,15 +86,16 @@ volatile int rxReadIdx = 0;
 volatile int rxBufferedSamples = 0;
 HardwareTimer *rxPwmTimer8k = NULL;
 
-static int32_t lastLpfPwm = 50;
-volatile bool rxAllowPlayback = false; 
-
-// ==================== ВЕКТОР ПРЕРЫВАНИЯ DMA ====================
+// ============================================
+// ВЕКТОР ПРЕРЫВАНИЯ DMA
+// ============================================
 extern "C" void DMA2_Stream0_IRQHandler(void) {
     HAL_DMA_IRQHandler(&hdma_adc1);
 }
 
-// ==================== ISR — ТОЛЬКО СЧЁТЧИКИ! ====================
+// ============================================
+// ISR — ТОЛЬКО СЧЁТЧИКИ!
+// ============================================
 extern "C" void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef* hadc) {
     if (hadc->Instance == ADC1) {
         if (isTransmitting) {
@@ -115,45 +116,39 @@ extern "C" void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc) {
     }
 }
 
-// ==================== ПРЕРЫВАНИЕ DIO1 ====================
+// ============================================
+// ПРЕРЫВАНИЕ DIO1
+// ============================================
 void onDio1Interrupt(void) {
     radioActionDone = true; 
 }
 
-                                
+// ============================================
+// ШИМ ВЫВОД — НИКОГДА НЕ ОСТАНАВЛИВАЕТСЯ!
+// ============================================
 void rxPwmISR(void) {
     if (!isTransmitting) {
-        // Сброс удалён
-        if (!rxAllowPlayback && rxBufferedSamples >= RX_START_THRESHOLD) {
-            rxAllowPlayback = true;
-        }
-
-                
-                 
-        if (rxAllowPlayback && rxBufferedSamples > 0) {
-            int32_t sample = rxRingBuffer[rxReadIdx];
+        int32_t sample = 0;  // Тишина по умолчанию
+        
+        if (rxBufferedSamples > 0) {
+            sample = rxRingBuffer[rxReadIdx];
             rxReadIdx = (rxReadIdx + 1) % RX_RING_SIZE;
             rxBufferedSamples--;
-
-            // ✅ ПРЯМАЯ ЗАПИСЬ В TIM1->CCR1
-                  
-       
-            int32_t v = (int32_t)sample + 32768;
-            if (v < 0) v = 0;
-            if (v > 65535) v = 65535;
-            TIM1->CCR1 = ((uint32_t)v * (TIM1->ARR + 1)) >> 16;
         } else {
-            if (rxAllowPlayback) {
-                bufferEmptyEvents++; 
-            }
-            rxAllowPlayback = false; 
-            // ✅ ТИШИНА — СЕРЕДИНА ШИМ
-            TIM1->CCR1 = (TIM1->ARR + 1) / 2;
+            bufferEmptyEvents++;
         }
+        
+        // ВСЕГДА выводим на PWM
+        int32_t v = (int32_t)sample + 32768;
+        if (v < 0) v = 0;
+        if (v > 65535) v = 65535;
+        TIM1->CCR1 = ((uint32_t)v * (TIM1->ARR + 1)) >> 16;
     }
 }
 
-// ==================== ИНИЦИАЛИЗАЦИЯ АЦП ====================
+// ============================================
+// ИНИЦИАЛИЗАЦИЯ АЦП
+// ============================================
 void initHardwareAdcTimerDriven() {
     __HAL_RCC_GPIOB_CLK_ENABLE();
     GPIO_InitTypeDef GPIO_InitStruct = {0};
@@ -212,7 +207,9 @@ void initHardwareAdcTimerDriven() {
     adcTimer->resume();
 }
 
-// ==================== ОБРАБОТКА БЛОКА АЦП ====================
+// ============================================
+// ОБРАБОТКА БЛОКА АЦП
+// ============================================
 void processAdcBlock(uint16_t* sourcePtr) {
     if (sourcePtr == NULL) return;
     
@@ -264,7 +261,9 @@ void processAdcBlock(uint16_t* sourcePtr) {
     }
 }
 
-// ==================== ПЕРЕДАЧА (С ОБРАБОТКОЙ ВСЕХ БЛОКОВ) ====================
+// ============================================
+// ПЕРЕДАЧА (С ОБРАБОТКОЙ ВСЕХ БЛОКОВ)
+// ============================================
 void handleVoiceTransmit() {
     // Обрабатываем все накопившиеся half блоки
     while (dmaHalfPending > 0) {
@@ -289,7 +288,9 @@ void handleVoiceTransmit() {
     }
 }
 
-// ==================== ДИАГНОСТИКА ====================
+// ============================================
+// ДИАГНОСТИКА
+// ============================================
 void printDiag() {
     Serial.println("\n=== DIAG ===");
     Serial.print("DMA half:");
@@ -315,7 +316,9 @@ void printDiag() {
     Serial.println("============");
 }
 
-// ==================== ПРИЕМ ====================
+// ============================================
+// ПРИЕМ
+// ============================================
 void processIncomingPacketFromISR() {
     uint32_t now = millis();
     uint32_t interval = now - lastPacketTime;
@@ -326,7 +329,6 @@ void processIncomingPacketFromISR() {
         if (interval < rxIntervalMin) rxIntervalMin = interval;
     }
 
-    int16_t irqStatus = radio.getIrqFlags();
     int state = radio.readData(rxPacketBuffer, packetSize);
 
     if (state == RADIOLIB_ERR_NONE) {
@@ -370,7 +372,9 @@ void processIncomingPacketFromISR() {
     radio.startReceive();
 }
 
-// ==================== SETUP ====================
+// ============================================
+// SETUP
+// ============================================
 void setup() {
     pinMode(PIN_LED, OUTPUT);
     Serial.begin(115200);
@@ -384,7 +388,6 @@ void setup() {
 
     if (radioReady) {
         radio.setDio1Action(onDio1Interrupt);
-        // === ПОВЫШАЕМ ПРИОРИТЕТ DIO1 (Radio IRQ) ===
         HAL_NVIC_SetPriority(EXTI0_IRQn, 3, 0);
         HAL_NVIC_EnableIRQ(EXTI0_IRQn);
     }
@@ -394,14 +397,15 @@ void setup() {
     rxPwmTimer8k->attachInterrupt(rxPwmISR);
     rxPwmTimer8k->resume();
 
-    // === ПОВЫШАЕМ ПРИОРИТЕТ TIM2 (PWM ВЫВОД) ===
     HAL_NVIC_SetPriority(TIM2_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(TIM2_IRQn);
     
     Serial.println("\n=== SYSTEM READY ===");
 }
 
-// ==================== LOOP ====================
+// ============================================
+// LOOP
+// ============================================
 void loop() {
     bool pttPressed = (digitalRead(PIN_PTT) == LOW);
 
@@ -424,7 +428,6 @@ void loop() {
         rxWriteIdx = 0;
         rxReadIdx = 0;
         rxBufferedSamples = 0;
-        rxAllowPlayback = false;
 
         rxPacketsReceived = 0;
         rxPacketsFailed = 0;
@@ -443,10 +446,6 @@ void loop() {
     else if (!pttPressed && isTransmitting) {
         isTransmitting = false;
         digitalWrite(PIN_LED, HIGH); 
-        
-        lastLpfPwm = 50; 
-        audioOutWrite(50); 
-        rxAllowPlayback = false;
 
         radio.standby();
         radio.finishTransmit();
@@ -457,7 +456,6 @@ void loop() {
         setTxenRxen(false, true);
         radio.startReceive();
 
-        // Диагностика по окончании передачи
         printDiag();
     }
 
@@ -475,168 +473,9 @@ void loop() {
         handleVoiceTransmit(); 
     }
 }
-#ifndef RADIO_INIT_H
-#define RADIO_INIT_H
 
-#include <Arduino.h>
-#include <SPI.h>
-#include <RadioLib.h>
-#include <math.h>
 
-#define PIN_NSS     PA4
-#define PIN_SCK     PA5
-#define PIN_MOSI    PA7
-#define PIN_MISO    PA6
-#define PIN_BUSY    PA1
-#define PIN_DIO1    PB0
-#define PIN_NRST    PA2
-#define PIN_TXEN    PB10
-#define PIN_RXEN    PA0
-#define PIN_PTT     PA3
-#define PIN_LED     PC13
-
-// ==================== НАСТРОЙКИ ====================
-#define RADIO_BITRATE_KBPS  38.4
-#define RADIO_FREQ_MHZ      433.900
-#define RADIO_POWER_DBM     22
-#define RADIO_DEV_FACTOR    0.50f
-
-// ==================== ФУНКЦИИ РАСЧЕТА ====================
-inline float calcDeviation(float bitrate) {
-    return bitrate * RADIO_DEV_FACTOR;
-}
-
-inline float calcBandwidth(float bitrate, float deviation) {
-    return bitrate + 2.0f * deviation;
-}
-
-inline float nearestBandwidth(float bw) {
-    const float table[] = {
-        4.8, 5.8, 7.3, 9.7,
-        11.7, 14.6, 19.5, 23.4,
-        29.3, 39.0, 46.9, 58.6,
-        78.2, 93.8, 117.3, 156.2,
-        187.2, 234.3, 312.0, 373.6,
-        467.0
-    };
-    float best = table[0];
-    for (int i = 1; i < sizeof(table)/sizeof(table[0]); i++) {
-        if (fabs(table[i] - bw) < fabs(best - bw))
-            best = table[i];
-    }
-    return best;
-}
-
-// ==================== АВТОМАТИЧЕСКИЙ РАСЧЕТ ====================
-#define RADIO_PREAMBLE_LENGTH 16
-#define RADIO_TX_WAIT_US(packetSize) ((((packetSize * 8) / RADIO_BITRATE_KBPS) * 1000) * 2)
-
-extern LLCC68 radio;
-extern bool radioReady;
-extern float currentRssi;
-extern float lastPacketRssi;
-extern uint32_t rssiReadCount;
-extern int packetSize;
-
-inline bool waitBusy(uint32_t timeout) {
-    uint32_t start = millis();
-    while (digitalRead(PIN_BUSY)) {
-        if (millis() - start > timeout) return false;
-        delayMicroseconds(1);
-    }
-    return true;
-}
-
-inline float readRSSI_SPI() {
-    uint8_t buf;
-    if (!waitBusy(100)) return currentRssi;
-    
-    digitalWrite(PIN_NSS, LOW);
-    SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
-    SPI.transfer(0x1D);
-    buf = SPI.transfer(0x00);
-    buf = SPI.transfer(0x00);
-    SPI.endTransaction();
-    digitalWrite(PIN_NSS, HIGH);
-    
-    float rssi = -((float)buf) / 2.0;
-    if (rssi < -130 || rssi > -10) return currentRssi;
-    
-    rssiReadCount++;
-    if (rssiReadCount < 5) {
-        currentRssi = rssi;
-    } else {
-        currentRssi = currentRssi * 0.7 + rssi * 0.3;
-    }
-    return currentRssi;
-}
-
-inline void setTxenRxen(bool txen, bool rxen) {
-    digitalWrite(PIN_TXEN, txen ? HIGH : LOW);
-    digitalWrite(PIN_RXEN, rxen ? HIGH : LOW);
-    delayMicroseconds(50);
-}
-
-inline void initRadioHardware() {
-    float deviation = calcDeviation(RADIO_BITRATE_KBPS);
-    float bandwidth = nearestBandwidth(calcBandwidth(RADIO_BITRATE_KBPS, deviation));
-    
-    Serial.println(F("\n=== GFSK RADIO INIT ==="));
-    Serial.print(F("  Bitrate: ")); Serial.print(RADIO_BITRATE_KBPS); Serial.println(F(" kbps"));
-    Serial.print(F("  Deviation: ")); Serial.print(deviation); Serial.println(F(" kHz"));
-    Serial.print(F("  Bandwidth: ")); Serial.print(bandwidth); Serial.println(F(" kHz"));
-    Serial.print(F("  Preamble: ")); Serial.println(RADIO_PREAMBLE_LENGTH);
-    
-    pinMode(PIN_TXEN, OUTPUT);
-    pinMode(PIN_RXEN, OUTPUT);
-    setTxenRxen(false, true);
-    
-    pinMode(PIN_NSS, OUTPUT);
-    digitalWrite(PIN_NSS, HIGH);
-    pinMode(PIN_BUSY, INPUT);
-    pinMode(PIN_DIO1, INPUT);
-    
-    SPI.begin();
-    int state = radio.beginFSK();
-    
-    if (state != RADIOLIB_ERR_NONE) {
-        radioReady = false;
-        Serial.println(F("Radio Initialization FAILED!"));
-        return;
-    }
-    
-    radio.calibrateImage(RADIO_FREQ_MHZ);
-    radio.setDio2AsRfSwitch(true);
-    radio.setRegulatorDCDC();
-    radio.setCurrentLimit(140.0);
-    radio.setFrequency(RADIO_FREQ_MHZ);
-    radio.setBitRate(RADIO_BITRATE_KBPS);
-    radio.setFrequencyDeviation(deviation);
-    radio.setRxBandwidth(bandwidth);
-    radio.setDataShaping(RADIOLIB_SHAPING_0_5);
-    radio.setPreambleLength(RADIO_PREAMBLE_LENGTH);
-    
-    uint8_t syncWord[] = {0x12, 0xAD, 0x2B};
-    radio.setSyncWord(syncWord, sizeof(syncWord));
-    radio.setOutputPower(RADIO_POWER_DBM);
-    radio.setCRC(2);
-    
-    state = radio.startReceive();
-    if (state == RADIOLIB_ERR_NONE) {
-        radioReady = true;
-        Serial.println(F("=== GFSK INIT SUCCESS ===\n"));
-    } else {
-        Serial.print(F("startReceive FAILED: "));
-        Serial.println(state);
-    }
-    
-    delay(100);
-    currentRssi = readRSSI_SPI();
-}
-
-#endif
-
-#ifndef AUDIO_H
+ #ifndef AUDIO_H
 #define AUDIO_H
 
 #include <Arduino.h>
@@ -653,7 +492,6 @@ inline void initRadioHardware() {
 
 // ЖЕСТКАЯ ФИКСАЦИЯ: 2 кадра = 40 мс звука
 #define FRAMES_PER_PACKET 2
-
 // ==================== БУФЕРЫ ПЕРИФЕРИИ ====================
 #define ADC_BUFFER_SIZE 640
 
@@ -749,6 +587,218 @@ inline void initAudioCodec() {
     initAudioOut();
     
     Serial.println(F("[initAudioCodec] END"));
+}
+
+#endif
+
+
+#ifndef RADIO_INIT_H
+#define RADIO_INIT_H
+
+#include <Arduino.h>
+#include <SPI.h>
+#include <RadioLib.h>
+#include <math.h>
+
+#define PIN_NSS     PA4
+#define PIN_SCK     PA5
+#define PIN_MOSI    PA7
+#define PIN_MISO    PA6
+#define PIN_BUSY    PA1
+#define PIN_DIO1    PB0
+#define PIN_NRST    PA2
+#define PIN_TXEN    PB10
+#define PIN_RXEN    PA0
+#define PIN_PTT     PA3
+#define PIN_LED     PC13
+
+// ==================== ВЫБОР СКОРОСТИ (x10) ====================
+// Раскомментируй нужную строку:
+// #define RADIO_BITRATE_KBPSx10  24   // 2.4 кбит/с
+//#define RADIO_BITRATE_KBPSx10  48   // 4.8 кбит/с
+// #define RADIO_BITRATE_KBPSx10  96   // 9.6 кбит/с
+// #define RADIO_BITRATE_KBPSx10  192  // 19.2 кбит/с
+ #define RADIO_BITRATE_KBPSx10  384  // 38.4 кбит/с
+// #define RADIO_BITRATE_KBPSx10  500  // 50.0 кбит/с
+
+// ==================== ПАРАМЕТРЫ ДЛЯ КАЖДОЙ СКОРОСТИ ====================
+#if RADIO_BITRATE_KBPSx10 == 24
+    #define RADIO_BITRATE_KBPS  2.4
+    #define RADIO_DEVIATION_KHZ  2.4
+    #define RADIO_RX_BANDWIDTH   9.7
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_NONE
+
+#elif RADIO_BITRATE_KBPSx10 == 48
+    #define RADIO_BITRATE_KBPS  4.8
+    #define RADIO_DEVIATION_KHZ  4.8
+    #define RADIO_RX_BANDWIDTH   14.6
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_0_5
+
+#elif RADIO_BITRATE_KBPSx10 == 96
+    #define RADIO_BITRATE_KBPS  9.6
+    #define RADIO_DEVIATION_KHZ  4.8
+    #define RADIO_RX_BANDWIDTH   19.5
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_0_5
+
+#elif RADIO_BITRATE_KBPSx10 == 192
+    #define RADIO_BITRATE_KBPS  19.2
+    #define RADIO_DEVIATION_KHZ  9.6
+    #define RADIO_RX_BANDWIDTH   39.0
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_0_5
+
+#elif RADIO_BITRATE_KBPSx10 == 384
+    #define RADIO_BITRATE_KBPS  38.4
+    #define RADIO_DEVIATION_KHZ  19.2
+    #define RADIO_RX_BANDWIDTH   78.2
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_0_5
+
+#elif RADIO_BITRATE_KBPSx10 == 500
+    #define RADIO_BITRATE_KBPS  50.0
+    #define RADIO_DEVIATION_KHZ  25.0
+    #define RADIO_RX_BANDWIDTH   156.2
+    #define RADIO_PREAMBLE_LENGTH 16
+    #define RADIO_SHAPING        RADIOLIB_SHAPING_0_5
+
+#else
+    #error "Unsupported RADIO_BITRATE_KBPSx10! Use 24, 48, 96, 192, 384 or 500"
+#endif
+
+// ==================== ОБЩИЕ ПАРАМЕТРЫ ====================
+#define RADIO_FREQ_MHZ      433.900
+#define RADIO_POWER_DBM     22
+
+// ==================== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ====================
+extern LLCC68 radio;
+extern bool radioReady;
+extern float currentRssi;
+extern float lastPacketRssi;
+extern uint32_t rssiReadCount;
+extern int packetSize;
+
+// ==================== АВТОМАТИЧЕСКИЙ РАСЧЕТ TX_WAIT ====================
+#define RADIO_TX_WAIT_US(packetSize) ((((packetSize * 8) / RADIO_BITRATE_KBPS) * 1000) * 2)
+
+// ==================== ФУНКЦИИ ====================
+inline bool waitBusy(uint32_t timeout) {
+    uint32_t start = millis();
+    while (digitalRead(PIN_BUSY)) {
+        if (millis() - start > timeout) return false;
+        delayMicroseconds(1);
+    }
+    return true;
+}
+
+inline float readRSSI_SPI() {
+    uint8_t buf;
+    if (!waitBusy(100)) return currentRssi;
+    
+    digitalWrite(PIN_NSS, LOW);
+    SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
+    SPI.transfer(0x1D);
+    buf = SPI.transfer(0x00);
+    buf = SPI.transfer(0x00);
+    SPI.endTransaction();
+    digitalWrite(PIN_NSS, HIGH);
+    
+    float rssi = -((float)buf) / 2.0;
+    if (rssi < -130 || rssi > -10) return currentRssi;
+    
+    rssiReadCount++;
+    if (rssiReadCount < 5) {
+        currentRssi = rssi;
+    } else {
+        currentRssi = currentRssi * 0.7 + rssi * 0.3;
+    }
+    return currentRssi;
+}
+
+inline void setTxenRxen(bool txen, bool rxen) {
+    digitalWrite(PIN_TXEN, txen ? HIGH : LOW);
+    digitalWrite(PIN_RXEN, rxen ? HIGH : LOW);
+    delayMicroseconds(50);
+}
+
+inline void initRadioHardware() {
+    Serial.println(F("\n=== GFSK RADIO INIT (MANUAL CONFIG) ==="));
+    Serial.print(F("  Bitrate: ")); Serial.print(RADIO_BITRATE_KBPS); Serial.println(F(" kbps"));
+    Serial.print(F("  Deviation: ")); Serial.print(RADIO_DEVIATION_KHZ); Serial.println(F(" kHz"));
+    Serial.print(F("  Bandwidth: ")); Serial.print(RADIO_RX_BANDWIDTH); Serial.println(F(" kHz"));
+    Serial.print(F("  Preamble: ")); Serial.println(RADIO_PREAMBLE_LENGTH);
+    Serial.print(F("  Shaping: ")); 
+    #if RADIO_SHAPING == RADIOLIB_SHAPING_NONE
+        Serial.println(F("NONE"));
+    #else
+        Serial.println(F("0.5"));
+    #endif
+    
+    pinMode(PIN_TXEN, OUTPUT);
+    pinMode(PIN_RXEN, OUTPUT);
+    setTxenRxen(false, true);
+    
+    pinMode(PIN_NSS, OUTPUT);
+    digitalWrite(PIN_NSS, HIGH);
+    pinMode(PIN_BUSY, INPUT);
+    pinMode(PIN_DIO1, INPUT);
+    pinMode(PIN_NRST, OUTPUT);
+    digitalWrite(PIN_NRST, HIGH);
+    
+    SPI.begin();
+    Serial.println(F("[RADIO] SPI started"));
+    
+    int state = radio.beginFSK();
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.print(F("[RADIO] ERROR: beginFSK failed: "));
+        Serial.println(state);
+        radioReady = false;
+        return;
+    }
+    Serial.println(F("[RADIO] beginFSK OK"));
+    
+    radio.calibrateImage(RADIO_FREQ_MHZ);
+    radio.setDio2AsRfSwitch(true);
+    radio.setRegulatorDCDC();
+    radio.setCurrentLimit(140.0);
+    
+    radio.setFrequency(RADIO_FREQ_MHZ);
+    
+    int s;
+    s = radio.setBitRate(RADIO_BITRATE_KBPS);
+    Serial.print(F("  setBitRate: ")); Serial.println(s);
+    
+    s = radio.setFrequencyDeviation(RADIO_DEVIATION_KHZ);
+    Serial.print(F("  setDeviation: ")); Serial.println(s);
+    
+    s = radio.setRxBandwidth(RADIO_RX_BANDWIDTH);
+    Serial.print(F("  setRxBandwidth: ")); Serial.println(s);
+    
+    s = radio.setDataShaping(RADIO_SHAPING);
+    Serial.print(F("  setShaping: ")); Serial.println(s);
+    
+    s = radio.setPreambleLength(RADIO_PREAMBLE_LENGTH);
+    Serial.print(F("  setPreamble: ")); Serial.println(s);
+    
+    uint8_t syncWord[] = {0x12, 0xAD, 0x2B};
+    radio.setSyncWord(syncWord, sizeof(syncWord));
+    radio.setOutputPower(RADIO_POWER_DBM);
+    radio.setCRC(2);
+    
+    state = radio.startReceive();
+    if (state == RADIOLIB_ERR_NONE) {
+        radioReady = true;
+        Serial.println(F("=== GFSK INIT SUCCESS ===\n"));
+    } else {
+        Serial.print(F("startReceive FAILED: "));
+        Serial.println(state);
+        radioReady = false;
+    }
+    
+    delay(100);
+    currentRssi = readRSSI_SPI();
 }
 
 #endif
